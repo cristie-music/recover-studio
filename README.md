@@ -9,6 +9,7 @@ Everything runs locally (Windows, Linux, macOS or Google Colab) and the recordin
 The software is portable Python: one folder, nothing installed system-wide. It detects the hardware automatically
 (NVIDIA CUDA, AMD ROCm, Apple MPS, Intel XPU or plain CPU) and works on all of them.
 
+> Russian guide: [README.txt](README.txt)
 
 ## How it works (Analyze → Repair → Enhance → Master)
 
@@ -22,7 +23,9 @@ and download.
 1. **Diagnosis** starts as soon as a file is uploaded: mains hum (50/60 Hz and harmonics), clicks and crackle per
    minute, signal-to-noise ratio, upper/lower bandwidth, tonal deviation from a reference curve, wow & flutter (rate,
    depth, periodicity), clipping, tape azimuth, mono/stereo, and silent or noise-only lead-in/run-out. It also
-   guesses the medium (vinyl, shellac, cassette, reel, lossy file or demo).
+   guesses the medium (vinyl, shellac, cassette, reel, lossy file or demo). A low-bitrate MP3/AAC is recognised by
+   its codec brick-wall low-pass even when it was re-saved as WAV/FLAC (with a bitrate estimate); such a file gets
+   Apollo instead of tape-style denoising.
 2. **Repair**, each stage set to *Auto / On / Off* (Auto turns on only the stages the diagnosis calls for):
 
    | Stage | Method |

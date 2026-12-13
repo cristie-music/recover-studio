@@ -58,6 +58,7 @@ DEFAULT_OPTIONS = dict(
     trim=dict(on="auto"),
     output=dict(sr=44100, bits=24, channels="auto"),
 )
+ANALYSIS_VERSION = 3     # 3: codec (MP3-in-WAV) detection; older analyses are redone on the next run
 INTENSITY = {"low": dict(lufs=-16.0, ratio=1.3, thr=-4.0, warmth=0.5),
              "medium": dict(lufs=-14.0, ratio=1.6, thr=-6.0, warmth=1.5),
              "high": dict(lufs=-11.0, ratio=2.2, thr=-8.0, warmth=2.5)}
@@ -93,11 +94,27 @@ def load_manifest(pid):
 _MLOCK = threading.Lock()
 
 
+def json_safe(o):
+    """NaN / Infinity -> None (recursively). json.dump writes them as bare NaN, which is not JSON:
+    the browser's JSON.parse rejects the whole document and the project list disappears."""
+    if isinstance(o, dict):
+        return {k: json_safe(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [json_safe(v) for v in o]
+    if isinstance(o, (float, np.floating)):
+        return float(o) if np.isfinite(o) else None
+    if isinstance(o, np.integer):
+        return int(o)
+    if isinstance(o, np.ndarray):
+        return json_safe(o.tolist())
+    return o
+
+
 def save_manifest(pid, man):
     p = os.path.join(project_dir(pid), "project.json")
     with _MLOCK:
         with open(p + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(man, f, ensure_ascii=False, indent=1)
+            json.dump(json_safe(man), f, ensure_ascii=False, indent=1, allow_nan=False)
         os.replace(p + ".tmp", p)
 
 
@@ -287,7 +304,7 @@ class Job:
             self.done("load", f"{len(x) / SR:.1f} с, {src_sr} Гц, {'моно' if ch == 1 else 'стерео'}")
             self.begin("analyze")
             rep = AN.analyze(x, SR, os.path.splitext(man["source"])[1].lower(), ch, src_sr, log=self.say)
-            rep["version"] = 2
+            rep["version"] = ANALYSIS_VERSION
             man = load_manifest(pid)
             man["analysis"], man["duration"] = rep, round(len(x) / SR, 2)
             save_manifest(pid, man)
@@ -319,9 +336,9 @@ class Job:
         # 2. analyse (full track, cached in the manifest) -------------------------------------------
         self.begin("analyze")
         rep = man.get("analysis")
-        if not rep or rep.get("version") != 2:
+        if not rep or rep.get("version") != ANALYSIS_VERSION:
             rep = AN.analyze(x, SR, os.path.splitext(man["source"])[1].lower(), ch, src_sr, log=self.say)
-            rep["version"] = 2
+            rep["version"] = ANALYSIS_VERSION
             man = load_manifest(pid)
             man["analysis"] = rep
             man["duration"] = round(full_dur, 2)
@@ -570,6 +587,7 @@ class Job:
         # 5. master ---------------------------------------------------------------------------------
         self.begin("master")
         mo = o["master"]
+        x = _finite(x, "улучшение", self.say)
         if mono_out:
             x = np.repeat(x.mean(1, keepdims=True), 2, 1)
         if mo["on"]:
@@ -590,6 +608,8 @@ class Job:
 
         # 6. save -----------------------------------------------------------------------------------
         self.begin("save")
+        if not np.isfinite(x).all():
+            raise RuntimeError("мастеринг выдал NaN - результат не сохранён (сообщите о треке)")
         kind = "preview" if preview else "full"
         od = os.path.join(pdir, kind)
         shutil.rmtree(od, ignore_errors=True)
@@ -655,6 +675,15 @@ class Job:
         self.say(f"\nГотово: тональная ошибка {before['tone_error_db']} → {after['tone_error_db']} дБ, "
                  f"сигнал/шум {before['snr_db']} → {after['snr_db']} дБ, щелчков/мин {before['clicks_per_min']} → "
                  f"{after['clicks_per_min']}, {after['lufs']} LUFS")
+
+
+def _finite(x, where, log=print):
+    """Last line of defence: a stray NaN / Inf would silence the whole track in the next filter."""
+    bad = ~np.isfinite(x)
+    if bad.any():
+        log(f"  ! {where}: {int(bad.sum())} отсчётов NaN/Inf заменены нулём")
+        x = np.where(bad, 0.0, x).astype(np.float32)
+    return x
 
 
 def _r1(v):

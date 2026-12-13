@@ -80,16 +80,24 @@ def project_list():
             m = P.load_manifest(pid)
         except Exception:
             continue
-        j = JOBS.get(pid)
-        a = m.get("analysis") or {}
-        res = m.get("results") or {}
-        out.append(dict(id=pid, name=m["name"], created=m["created"],
-                        status=j.status if j and j.status in ("queued", "running") else m.get("status"),
-                        duration=m.get("duration"), source=a.get("source_guess"),
-                        findings=len([f for f in a.get("findings", []) if f["severity"] > 0]),
-                        full=bool(res.get("full")), preview=bool(res.get("preview")),
-                        tone=(res.get("full") or {}).get("after", {}).get("tone_error_db")))
+        try:
+            out.append(_list_item(pid, m))
+        except Exception:      # a damaged manifest must not hide the other projects
+            traceback.print_exc()
+            out.append(dict(id=pid, name=str(m.get("name") or pid), created=m.get("created", ""), status="error"))
     return out
+
+
+def _list_item(pid, m):
+    j = JOBS.get(pid)
+    a = m.get("analysis") or {}
+    res = m.get("results") or {}
+    return dict(id=pid, name=m["name"], created=m["created"],
+                status=j.status if j and j.status in ("queued", "running") else m.get("status"),
+                duration=m.get("duration"), source=a.get("source_guess"),
+                findings=len([f for f in a.get("findings", []) if f["severity"] > 0]),
+                full=bool(res.get("full")), preview=bool(res.get("preview")),
+                tone=(res.get("full") or {}).get("after", {}).get("tone_error_db"))
 
 
 def safe_path(pid, rel):
@@ -158,7 +166,9 @@ class H(BaseHTTPRequestHandler):
             sys.stderr.write("  http %s\n" % (fmt % args))
 
     def send_json(self, obj, code=200):
-        b = json.dumps(obj, ensure_ascii=False, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)).encode("utf-8")
+        # NaN/Infinity are not JSON: one bad number used to make the browser drop the whole project list
+        b = json.dumps(P.json_safe(obj), ensure_ascii=False, allow_nan=False,
+                       default=lambda o: P.json_safe(o.tolist()) if hasattr(o, "tolist") else str(o)).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(b)))

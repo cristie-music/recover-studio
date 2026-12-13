@@ -30,6 +30,8 @@ def analyze(x, sr=A.SR, src_ext="", channels=2, src_sr=44100, log=print):
     crackle = dsp.count_clicks(x, sr, 8.0)
     wow = dsp.analyze_wow(x, sr)
     fc = dsp.detect_cutoff(x, sr)
+    codec = dsp.detect_codec(x, sr, fc)
+    lossy_ext = src_ext in (".mp3", ".ogg", ".m4a", ".aac", ".opus", ".wma")
     lowc = dsp.detect_lowcut(x, sr)
     corr = dsp.stereo_corr(x)
     mono = channels == 1 or corr > 0.995
@@ -79,7 +81,12 @@ def analyze(x, sr=A.SR, src_ext="", channels=2, src_sr=44100, log=print):
         add(0, "mono", "Запись моно (или почти моно)")
     if abs(az_lag) > 0.6 and az_corr > 0.3:
         add(1, "azimuth", f"Азимут: правый канал сдвинут на {az_lag:+.1f} семпла ({az_lag / sr * 1e6:+.0f} мкс)")
-    if src_ext in (".mp3", ".ogg", ".m4a", ".aac", ".opus", ".wma"):
+    if codec["codec"]:
+        kb = f" ≈ {codec['kbps_guess']} кбит/с" if codec["kbps_guess"] else ""
+        add(2 if fc < 13000 else 1, "lossy",
+            f"Сжатый звук (MP3/AAC{kb}{', сохранён в ' + src_ext[1:].upper() if not lossy_ext and src_ext else ''}): "
+            f"срез кодека на {fc / 1000:.1f} кГц (−{codec['steep_db']:.0f} дБ), артефакты сжатия")
+    elif lossy_ext:
         add(1, "lossy", f"Сжатый формат {src_ext[1:].upper()}: возможны артефакты кодека")
     if lead > 1.5 or tail > 1.5:
         add(0, "edges", f"Тишина/шум без музыки: в начале {lead:.1f} с, в конце {tail:.1f} с")
@@ -90,7 +97,9 @@ def analyze(x, sr=A.SR, src_ext="", channels=2, src_sr=44100, log=print):
     guess = "demo"
     if (clicks > 400 or crackle > 1500) and (hum.get("f0") or wow["periodicity"] > 0.13 or fc < 14000):
         guess = "shellac" if (fc < 8000 and mono) else "vinyl"
-    elif src_ext in (".mp3", ".ogg", ".m4a", ".aac", ".opus", ".wma") and clicks < 300 and snr > 30:
+    elif codec["codec"] and clicks < 300:      # a codec brick wall: the damage is the encoder, not tape hiss
+        guess = "lossy"
+    elif lossy_ext and clicks < 300 and snr > 30:
         guess = "lossy"
     elif snr < 30 and (wow["wow_cents"] > 1.2 or fc < 14000) and clicks < 400:
         guess = "cassette"
@@ -99,7 +108,7 @@ def analyze(x, sr=A.SR, src_ext="", channels=2, src_sr=44100, log=print):
 
     return dict(duration=round(dur, 2), lufs=round(lufs, 1) if np.isfinite(lufs) else None, true_peak=round(tp, 1),
                 hum=hum, clicks_per_min=round(clicks), crackle_per_min=round(crackle), wow=wow,
-                cutoff_hz=round(fc), lowcut_hz=round(lowc), stereo_corr=round(corr, 3), mono=bool(mono),
+                cutoff_hz=round(fc), codec=codec, lowcut_hz=round(lowc), stereo_corr=round(corr, 3), mono=bool(mono),
                 azimuth_lag=round(az_lag, 2), azimuth_corr=round(az_corr, 3), clip_ratio=round(clip, 6),
                 snr_db=round(snr, 1), low_deficit_db=round(low_def, 1), high_deficit_db=round(high_def, 1),
                 lead_quiet_s=round(lead, 1), tail_quiet_s=round(tail, 1), source_guess=guess,
@@ -154,8 +163,11 @@ def auto_options(rep, o, log=print):
     decide("declip", "clip" in keys, "клиппинг")
     decide("wow", "wow" in keys, "детонация")
     decide("azimuth", "azimuth" in keys and src in ("cassette", "reel", "auto", "demo"), "азимут ленты")
-    decide("denoise", "noise" in keys or rep["snr_db"] < 40 or src in ("vinyl", "shellac", "cassette", "reel"),
-           "шум / шипение")
+    if src == "lossy":   # the 'noise' of a low-bitrate MP3 is mostly codec smear: Apollo fixes it, denoise would dull it
+        decide("denoise", rep["snr_db"] < 18, "сильный шум в сжатом файле")
+    else:
+        decide("denoise", "noise" in keys or rep["snr_db"] < 40 or src in ("vinyl", "shellac", "cassette", "reel"),
+               "шум / шипение")
     decide("apollo", "lossy" in keys or src == "lossy", "сжатый исходник")
     if o["bandwidth"].get("on") == "auto":
         o["bandwidth"]["on"] = "auto"      # decided after denoising: the real music bandwidth shows only without hiss

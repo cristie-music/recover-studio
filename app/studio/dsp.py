@@ -32,8 +32,8 @@ def frame_rms_db(m, sr=SR, step=0.01, win=None):
     hop = int(sr * step)
     frames = len(m) // hop
     p = (m[: frames * hop].reshape(frames, hop) ** 2).mean(1)
-    if win:
-        p = uniform_filter1d(p, max(1, int(win / step)))
+    if win:   # running-sum filter: rounding can leave tiny negatives after loud parts -> clamp before log10
+        p = np.maximum(uniform_filter1d(p, max(1, int(win / step))), 0.0)
     return 10 * np.log10(p + 1e-12)
 
 
@@ -156,6 +156,27 @@ def detect_cutoff(x, sr=SR):
         return 4000.0
     fc = float(f[ok.max()])
     return fc if fc < 0.45 * sr else sr / 2
+
+
+def detect_codec(x, sr=SR, fc=None):
+    """Lossy-codec fingerprint, independent of the file extension (an MP3 saved as WAV): an MP3/AAC encoder
+    low-passes with a brick wall, so the LTAS falls 30-50 dB within ~1 kHz of the cut-off, while tape / vinyl /
+    a dull microphone roll off by a few dB per kHz. -> dict(codec, cutoff_hz, steep_db, kbps_guess)."""
+    fc = detect_cutoff(x, sr) if fc is None else fc
+    if fc >= 0.45 * sr or fc < 3000:
+        return dict(codec=False, cutoff_hz=round(fc), steep_db=0.0, kbps_guess=None)
+    f, P, _ = ltas(x, sr)
+    s = octave_smooth(f, 10 * np.log10(P + 1e-20), 24)
+    below = s[(f > fc - 900) & (f < fc - 250)]
+    above = s[(f > fc + 250) & (f < fc + 900)]
+    steep = float(np.mean(below) - np.mean(above)) if len(below) and len(above) else 0.0
+    steep = steep if np.isfinite(steep) else 0.0
+    codec = steep > 22.0
+    # typical LAME / FhG low-pass vs bitrate (stereo, 44.1 kHz)
+    kbps = None
+    if codec:
+        kbps = 32 if fc < 8000 else 48 if fc < 10000 else 64 if fc < 12000 else 96 if fc < 15000 else 128 if fc < 16500 else 160
+    return dict(codec=bool(codec), cutoff_hz=round(fc), steep_db=round(steep, 1), kbps_guess=kbps)
 
 
 def detect_lowcut(x, sr=SR):
@@ -663,7 +684,9 @@ def compress(x, sr, ratio=2.0, threshold_rel=-10.0, attack=0.02, release=0.25, k
     nb = len(m) // step + 1
     pm = np.pad(m ** 2, (0, nb * step - len(m))).reshape(nb, step).mean(1)
     lv = 10 * np.log10(pm + 1e-20) / 1.0
-    lv = 10 * np.log10(uniform_filter1d(10 ** (lv / 10), max(1, int(0.01 * sr / step))) + 1e-20)
+    # uniform_filter1d is a running sum: after loud blocks, digital silence (1e-20) comes out as about -1e-17,
+    # log10 of that is NaN and the NaN gain wiped the whole master (Banks Arcade). Clamp to >= 0.
+    lv = 10 * np.log10(np.maximum(uniform_filter1d(10 ** (lv / 10), max(1, int(0.01 * sr / step))), 0.0) + 1e-20)
     over = lv - thr
     gr = np.where(over <= -knee / 2, 0.0,
                   np.where(over >= knee / 2, over * (1 - 1 / ratio),
